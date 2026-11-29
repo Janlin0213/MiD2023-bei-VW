@@ -1,0 +1,29 @@
+# CSV datasets
+*.csv
+*.CSV
+*.csv.gz
+
+# Python temp files
+__pycache__/
+*.pyc
+.venv/
+.env
+
+# Generated outputs
+output/
+
+# Figures
+*.png
+*.svg
+*.jpg
+*.jpeg
+*.pdf
+
+# Data files
+*.gpkg
+*.parquet
+*.feather
+*.pkl
+*.joblib
+*.xlsx
+*.xls
