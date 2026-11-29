@@ -185,7 +185,7 @@ def draw_stacks(ax, matrix, positions, categories, colors, height=0.58):
         ax.barh(positions, widths, left=left, height=height, color=color,
                 edgecolor="white", linewidth=0.5)
         for y, start, width in zip(positions, left, widths):
-            if width >= 4.5:
+            if width >= 2.5:
                 ax.text(start + width / 2, y, f"{width:.1f}%", ha="center",
                         va="center", color=label_color(color), fontsize=8, fontweight="bold")
         left += widths
