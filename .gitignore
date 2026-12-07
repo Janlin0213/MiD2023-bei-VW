@@ -1,0 +1,24 @@
+# Root allowlist: track only the standalone research repository.
+/*
+!/.gitignore
+!/README.md
+!/requirements.txt
+
+# Keep the raw-data folder visible, without distributing its contents.
+!/data_raw/
+/data_raw/*
+!/data_raw/.gitkeep
+
+# Track research scripts and documentation only.
+!/thesis_support/
+/thesis_support/**
+!/thesis_support/**/
+!/thesis_support/**/*.py
+!/thesis_support/**/*.md
+!/thesis_support/.gitignore
+
+# Local-only inputs, generated outputs and cache directories.
+/thesis_support/DE_VG5000.gpkg
+/thesis_support/output/
+**/__pycache__/
+*.py[cod]

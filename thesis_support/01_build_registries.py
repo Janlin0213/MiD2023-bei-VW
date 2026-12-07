@@ -10,6 +10,11 @@ RAW_DIR = ROOT / "data_raw"
 OUTPUT_DIR = Path(__file__).resolve().parent / "output"
 VALID_CAR_IDS = {"1", "2", "3"}
 VALID_CAR_COUNTS = {"0", "1", "2", "3"}
+POWERTRAIN_MAP = {
+    "1": "ICE", "2": "ICE", "3": "HEV", "4": "PHEV",
+    "5": "BEV", "6": "ICE", "7": "OTHER",
+}
+POWERTRAIN_COUNTS = ["N_ICE", "N_HEV", "N_PHEV", "N_BEV", "N_OTHER_UNKNOWN_PT"]
 TRIP_COLUMNS = [
     "H_ID", "HP_ID", "P_ID", "W_ID", "W_RBW", "W_SO1", "W_ZWECK",
     "hwzweck2", "W_SZ", "W_AZ", "W_FOLGETAG", "wegmin", "wegkm",
@@ -41,7 +46,7 @@ def fleet_status(row: pd.Series) -> str:
 
 def build_households() -> tuple[pd.DataFrame, int, int]:
     households = read_raw(RAW_DIR / "MiD2023_Haushalte.csv", ["H_ID", "H_ANZAUTO", "H_GEW", "BLAND"])
-    cars = read_raw(RAW_DIR / "MiD2023_Autos.csv", ["H_ID", "A_ID"])
+    cars = read_raw(RAW_DIR / "MiD2023_Autos.csv", ["H_ID", "A_ID", "A_ANTRIEB"])
     if households["H_ID"].eq("").any() or not households["H_ID"].is_unique:
         raise ValueError("Raw Haushalte must have a nonblank, unique H_ID per row")
 
@@ -53,6 +58,18 @@ def build_households() -> tuple[pd.DataFrame, int, int]:
         HAS_NONSTANDARD_A_ID=("A_ID", lambda ids: (ids.ne("") & ~ids.isin(VALID_CAR_IDS)).any()),
         HAS_DUPLICATE_A_ID=("A_ID", lambda ids: ids.duplicated().any()),
     ).reset_index()
+
+    # Resolve each valid recorded slot once. Conflicting raw codes make that slot ambiguous.
+    valid_cars = cars.loc[cars["A_ID"].isin(VALID_CAR_IDS)]
+    slots = valid_cars.groupby(["H_ID", "A_ID"], sort=False)["A_ANTRIEB"].agg(
+        lambda codes: codes.iloc[0] if codes.nunique() == 1 else ""
+    ).reset_index()
+    slots["POWERTRAIN"] = slots["A_ANTRIEB"].map(POWERTRAIN_MAP).fillna("OTHER_UNKNOWN_PT")
+    slots.loc[slots["POWERTRAIN"].eq("OTHER"), "POWERTRAIN"] = "OTHER_UNKNOWN_PT"
+    powertrain = pd.crosstab(slots["H_ID"], slots["POWERTRAIN"])
+    powertrain = powertrain.reindex(columns=["ICE", "HEV", "PHEV", "BEV", "OTHER_UNKNOWN_PT"], fill_value=0)
+    powertrain.columns = POWERTRAIN_COUNTS
+    powertrain = powertrain.reset_index()
 
     registry = households.merge(car_summary, on="H_ID", how="left", validate="one_to_one")
     if len(registry) != len(households):
@@ -72,10 +89,27 @@ def build_households() -> tuple[pd.DataFrame, int, int]:
         registry.loc[valid_count, column] = registry.loc[valid_count, "H_ANZAUTO"].isin(counts).astype(int)
 
     registry["FLEET_RECORD_MATCH_STATUS"] = registry.apply(fleet_status, axis=1)
+    registry = registry.merge(powertrain, on="H_ID", how="left", validate="one_to_one", sort=False)
+    registry[POWERTRAIN_COUNTS] = registry[POWERTRAIN_COUNTS].fillna(0).astype(int)
+    if not registry[POWERTRAIN_COUNTS].sum(axis=1).eq(registry["N_RECORDED_CARS"]).all():
+        raise AssertionError("Recorded powertrain counts do not sum to recorded cars")
+
+    registry["FLEET_POWERTRAIN_GROUP"] = "OTHER_UNKNOWN"
+    registry.loc[registry["H_ANZAUTO"].eq("0"), "FLEET_POWERTRAIN_GROUP"] = "NO_CAR"
+    classifiable = (registry["H_ANZAUTO"].isin({"1", "2", "3"})
+                    & registry["FLEET_RECORD_MATCH_STATUS"].eq("MATCHED")
+                    & registry["N_RECORDED_CARS"].gt(0)
+                    & registry["N_OTHER_UNKNOWN_PT"].eq(0))
+    n_non_plugin = registry["N_ICE"] + registry["N_HEV"]
+    n_plugin = registry["N_PHEV"] + registry["N_BEV"]
+    registry.loc[classifiable & n_non_plugin.gt(0) & n_plugin.eq(0), "FLEET_POWERTRAIN_GROUP"] = "NON_PLUGIN_ONLY"
+    registry.loc[classifiable & n_non_plugin.gt(0) & n_plugin.gt(0), "FLEET_POWERTRAIN_GROUP"] = "MIXED"
+    registry.loc[classifiable & n_non_plugin.eq(0) & n_plugin.gt(0), "FLEET_POWERTRAIN_GROUP"] = "PLUGIN_ONLY"
     registry = registry[[
         "H_ID", "H_ANZAUTO", "N_RECORDED_CARS", "RECORDED_FLEET_SET",
         "IS_NO_CAR_HH", "IS_SINGLE_CAR_HH", "IS_MULTI_CAR_HH",
         "FLEET_RECORD_MATCH_STATUS", "H_GEW", "BLAND",
+        *POWERTRAIN_COUNTS, "FLEET_POWERTRAIN_GROUP",
     ]]
     if not registry["H_ID"].is_unique or set(registry["H_ID"]) != set(households["H_ID"]):
         raise AssertionError("Household registry does not cover raw Haushalte exactly")
@@ -130,6 +164,10 @@ def main() -> None:
     status_counts = registry["FLEET_RECORD_MATCH_STATUS"].value_counts()
     for status in ("MATCHED", "FEWER_RECORDED", "CONFLICT", "UNKNOWN"):
         print(f"  {status}: {status_counts.get(status, 0):,}")
+    print("Recorded fleet powertrain groups:")
+    powertrain_groups = registry["FLEET_POWERTRAIN_GROUP"].value_counts()
+    for group in ("NO_CAR", "NON_PLUGIN_ONLY", "MIXED", "PLUGIN_ONLY", "OTHER_UNKNOWN"):
+        print(f"  {group}: {powertrain_groups.get(group, 0):,}")
     print(f"Car rows without a raw household H_ID: {unmatched_car_rows:,}")
     print(f"Saved: {OUTPUT_DIR / 'household_registry.csv'}")
     print(f"Saved: {OUTPUT_DIR / 'trips_base.csv'}")

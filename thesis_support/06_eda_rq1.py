@@ -23,18 +23,48 @@ STATES = {
     "13": "Mecklenburg-Vorpommern", "14": "Sachsen",
     "15": "Sachsen-Anhalt", "16": "Thüringen",
 }
-REGIONS = {
+REGIONS4 = {
     "11": "Metropolitan urban region", "12": "Regiopolitan urban region",
     "21": "Rural region near urban areas", "22": "Peripheral rural region",
 }
-REGION_SHORT = {
-    "11": "Metro urban", "12": "Regiopolitan urban",
-    "21": "Rural near urban", "22": "Peripheral rural",
+REGIONS7 = {
+    "71": "Urban region - Metropolis",
+    "72": "Urban region - Regiopolis and large city",
+    "73": "Urban region - Medium-sized town / urban area",
+    "74": "Urban region - Small-town / village area",
+    "75": "Rural region - Central city",
+    "76": "Rural region - Medium-sized town / urban area",
+    "77": "Rural region - Small-town / village area",
+}
+REGION7_SHORT = {
+    "71": "Urban · Metropolis", "72": "Urban · Regiopolis / large city",
+    "73": "Urban · Medium town / area", "74": "Urban · Small town / village",
+    "75": "Rural · Central city", "76": "Rural · Medium town / area",
+    "77": "Rural · Small town / village",
 }
 OWNERSHIP = {"0": "NO_CAR", "1": "SINGLE_CAR", "2": "MULTI_CAR", "3": "MULTI_CAR"}
 OWNERSHIP_ORDER = ["NO_CAR", "SINGLE_CAR", "MULTI_CAR"]
 OWNERSHIP_LABELS = ["No car", "Single car", "Multi-car"]
 OWNERSHIP_COLORS = ["#BDBDBD", "#6BAED6", "#08519C"]
+FLEET_ORDER = ["NO_CAR", "SINGLE_NON_PLUGIN", "SINGLE_PLUGIN", "SINGLE_UNKNOWN",
+               "MULTI_NON_PLUGIN", "MULTI_MIXED", "MULTI_PLUGIN", "MULTI_UNKNOWN"]
+FLEET_COMBINATIONS = {
+    ("NO_CAR", "NO_CAR"): "NO_CAR",
+    ("SINGLE_CAR", "NON_PLUGIN_ONLY"): "SINGLE_NON_PLUGIN",
+    ("SINGLE_CAR", "PLUGIN_ONLY"): "SINGLE_PLUGIN",
+    ("SINGLE_CAR", "OTHER_UNKNOWN"): "SINGLE_UNKNOWN",
+    ("MULTI_CAR", "NON_PLUGIN_ONLY"): "MULTI_NON_PLUGIN",
+    ("MULTI_CAR", "MIXED"): "MULTI_MIXED",
+    ("MULTI_CAR", "PLUGIN_ONLY"): "MULTI_PLUGIN",
+    ("MULTI_CAR", "OTHER_UNKNOWN"): "MULTI_UNKNOWN",
+}
+FLEET_COLORS = {
+    "NO_CAR": "#BDBDBD", "SINGLE_NON_PLUGIN": "#6BAED6",
+    "SINGLE_PLUGIN": "#9BD3AE", "SINGLE_UNKNOWN": "#E0E0E0",
+    "MULTI_NON_PLUGIN": "#08519C", "MULTI_MIXED": "#39969D",
+    "MULTI_PLUGIN": "#27834F", "MULTI_UNKNOWN": "#E0E0E0",
+}
+FLEET_LABEL_THRESHOLD = 2.0
 MODES = {"1": "Walking", "2": "Cycling", "3": "Car", "4": "Car",
          "5": "Public transport"}
 MODE_ORDER = ["Walking", "Cycling", "Public transport", "Car"]
@@ -47,7 +77,7 @@ PERSON_MEASURES = ["TOTAL_TRIPS", "TOTAL_DISTANCE_KM", "MIV_TRIPS", "MIV_DISTANC
 def read_inputs():
     household = pd.read_csv(
         HERE / "output" / "household_registry.csv",
-        usecols=["H_ID", "H_ANZAUTO", "H_GEW", "BLAND"],
+        usecols=["H_ID", "H_ANZAUTO", "H_GEW", "BLAND", "FLEET_POWERTRAIN_GROUP"],
         dtype=str, keep_default_na=False,
     )
     features = pd.read_csv(
@@ -61,11 +91,21 @@ def read_inputs():
     base = household.merge(features, on="H_ID", how="left", validate="one_to_one", sort=False)
     if len(base) != len(household):
         raise AssertionError("Household join changed the row count")
+    # Phase 4 does not export RegioStaR7; read only that raw household field here.
+    regions7 = pd.read_csv(
+        HERE.parent / "data_raw" / "MiD2023_Haushalte.csv",
+        usecols=["H_ID", "RegioStaR7"], dtype=str, keep_default_na=False,
+    )
+    if regions7["H_ID"].eq("").any() or not regions7["H_ID"].is_unique:
+        raise ValueError("Raw household RegioStaR7 source has blank or duplicate H_ID")
+    base = base.merge(regions7, on="H_ID", how="left", validate="one_to_one", sort=False)
+    if len(base) != len(household) or not base["H_ID"].reset_index(drop=True).equals(household["H_ID"]):
+        raise AssertionError("RegioStaR7 join changed household rows or order")
     base["BLAND"] = base["BLAND"].str.strip().str.zfill(2)
     base["STATE_NAME"] = base["BLAND"].map(STATES).fillna("")
     base["OWNERSHIP_GROUP"] = base["H_ANZAUTO"].map(OWNERSHIP).fillna("")
     base = base[["H_ID", "BLAND", "STATE_NAME", "RegioStaR4", "H_ANZAUTO",
-                 "OWNERSHIP_GROUP", "H_GEW"]]
+                 "OWNERSHIP_GROUP", "H_GEW", "RegioStaR7", "FLEET_POWERTRAIN_GROUP"]]
     if not base["H_ID"].is_unique:
         raise AssertionError("Household base has duplicate H_ID")
     base.to_csv(OUTPUT / "rq1_household_base.csv", index=False)
@@ -78,7 +118,7 @@ def read_inputs():
     if not trips["TRIP_UID"].is_unique:
         raise ValueError("Trips base has duplicate TRIP_UID")
     trip_count = len(trips)
-    trips = trips.merge(base[["H_ID", "OWNERSHIP_GROUP", "RegioStaR4"]],
+    trips = trips.merge(base[["H_ID", "OWNERSHIP_GROUP", "RegioStaR4", "RegioStaR7"]],
                         on="H_ID", how="left", validate="many_to_one", sort=False)
     if len(trips) != trip_count:
         raise AssertionError("Trip join changed the row count")
@@ -199,22 +239,23 @@ def draw_stacks(ax, matrix, positions, categories, colors, height=0.58):
 
 
 def plot_regional_ownership(summary):
-    order = ["ALL", *REGIONS]
+    order = ["ALL", *REGIONS7]
     matrix = summary.pivot(index="REGION_CODE", columns="OWNERSHIP_GROUP", values="SHARE_PCT").loc[order]
-    fig, ax = plt.subplots(figsize=(11, 6.0))
-    fig.subplots_adjust(left=0.31, right=0.96, top=0.83, bottom=0.28)
-    fig.suptitle("Household Car Ownership by RegioStaR4", fontsize=16, y=0.95)
-    draw_stacks(ax, matrix, np.arange(5), OWNERSHIP_ORDER, OWNERSHIP_COLORS)
-    ax.set_yticks(np.arange(5), ["Germany Overall", *REGIONS.values()])
+    positions = np.arange(len(order))
+    fig, ax = plt.subplots(figsize=(12.5, 7.5))
+    fig.subplots_adjust(left=0.40, right=0.96, top=0.86, bottom=0.27)
+    fig.suptitle("Household Car Ownership by RegioStaR7", fontsize=16, y=0.95)
+    draw_stacks(ax, matrix, positions, OWNERSHIP_ORDER, OWNERSHIP_COLORS)
+    ax.set_yticks(positions, ["Germany Overall", *REGIONS7.values()])
     ax.invert_yaxis()
     ax.axhline(0.5, color="#888888", linewidth=0.7)
     handles = [Patch(facecolor=color, label=label)
                for color, label in zip(OWNERSHIP_COLORS, OWNERSHIP_LABELS)]
     fig.legend(handles=handles, loc="lower center", bbox_to_anchor=(0.5, 0.12),
                ncol=3, frameon=False)
-    fig.text(0.5, 0.055, "Source: MiD 2023; household ownership weighted by H_GEW; "
+    fig.text(0.5, 0.035, "Source: MiD 2023; household ownership weighted by H_GEW; "
              "valid ownership categories only.", ha="center", fontsize=8)
-    save_figure(fig, "02_regiostar4_ownership")
+    save_figure(fig, "02_regiostar7_ownership")
 
 
 def plot_national_modes(summary):
@@ -245,19 +286,19 @@ def plot_national_modes(summary):
 
 
 def plot_regional_modes(summary):
-    groups = [(code, own) for code in REGIONS for own in ("SINGLE_CAR", "MULTI_CAR")]
-    matrix = summary.pivot(index=["RegioStaR4", "OWNERSHIP_GROUP"],
+    groups = [(code, own) for code in REGIONS7 for own in ("SINGLE_CAR", "MULTI_CAR")]
+    matrix = summary.pivot(index=["RegioStaR7", "OWNERSHIP_GROUP"],
                            columns="MODE_GROUP", values="SHARE_PCT").loc[groups]
-    positions = np.array([0, 0.8, 2.0, 2.8, 4.0, 4.8, 6.0, 6.8])
-    labels = [f"{REGION_SHORT[code]} · {'Single car' if own == 'SINGLE_CAR' else 'Multi-car'}"
+    positions = np.array([2.0 * i + offset for i in range(len(REGIONS7)) for offset in (0, 0.8)])
+    labels = [f"{REGION7_SHORT[code]} · {'Single car' if own == 'SINGLE_CAR' else 'Multi-car'}"
               for code, own in groups]
-    fig, ax = plt.subplots(figsize=(13.5, 7.5))
-    fig.subplots_adjust(left=0.32, right=0.97, top=0.85, bottom=0.20)
-    fig.suptitle("Modal Split by Household Car Ownership and RegioStaR4", fontsize=16, y=0.95)
+    fig, ax = plt.subplots(figsize=(15, 11))
+    fig.subplots_adjust(left=0.37, right=0.97, top=0.88, bottom=0.21)
+    fig.suptitle("Modal Split by Household Car Ownership and RegioStaR7", fontsize=16, y=0.96)
     draw_stacks(ax, matrix, positions, MODE_ORDER, MODE_COLORS, height=0.56)
     ax.set_yticks(positions, labels, fontsize=9)
     ax.invert_yaxis()
-    for y in (1.4, 3.4, 5.4):
+    for y in ((positions[2 * i + 1] + positions[2 * i + 2]) / 2 for i in range(len(REGIONS7) - 1)):
         ax.axhline(y, color="#b8b8b8", linewidth=0.8)
     handles = [Patch(facecolor=color, label=label)
                for color, label in zip(MODE_COLORS, MODE_ORDER)]
@@ -265,7 +306,104 @@ def plot_regional_modes(summary):
                ncol=4, frameon=False)
     fig.text(0.5, 0.035, "Source: MiD 2023; weighted modal split of directly reported trips "
              "(excluding rbW), using W_GEW.", ha="center", fontsize=8)
-    save_figure(fig, "04_regiostar4_modal_split")
+    save_figure(fig, "04_regiostar7_modal_split")
+
+
+def fleet_electrification_shares(households):
+    households = households.copy()
+    households["FLEET_PLOT_GROUP"] = [
+        FLEET_COMBINATIONS.get(pair) for pair in zip(
+            households["OWNERSHIP_GROUP"], households["FLEET_POWERTRAIN_GROUP"])
+    ]
+    if households["FLEET_PLOT_GROUP"].isna().any():
+        invalid = households.loc[households["FLEET_PLOT_GROUP"].isna(),
+                                 ["OWNERSHIP_GROUP", "FLEET_POWERTRAIN_GROUP"]].drop_duplicates()
+        raise ValueError(f"Unexpected ownership/powertrain combinations: {invalid.to_dict('records')}")
+    regional = households.loc[households["RegioStaR4"].isin(REGIONS4)].copy()
+    regional["REGION_CODE"] = regional["RegioStaR4"]
+    regional["REGION_NAME"] = regional["REGION_CODE"].map(REGIONS4)
+    overall = households.assign(REGION_CODE="ALL", REGION_NAME="Germany Overall")
+    data = pd.concat([overall, regional], ignore_index=True)
+    summary = weighted_shares(data, ["REGION_CODE", "REGION_NAME"],
+                              "FLEET_PLOT_GROUP", FLEET_ORDER, "H_WEIGHT", "HOUSEHOLD")
+    details = pd.DataFrame([
+        (plot, ownership, fleet) for (ownership, fleet), plot in FLEET_COMBINATIONS.items()
+    ], columns=["FLEET_PLOT_GROUP", "OWNERSHIP_GROUP", "FLEET_POWERTRAIN_GROUP"])
+    summary = summary.merge(details, on="FLEET_PLOT_GROUP", how="left", validate="many_to_one")
+    within = summary.groupby(["REGION_CODE", "OWNERSHIP_GROUP"])["WEIGHTED_CATEGORY_TOTAL"].transform("sum")
+    summary["WITHIN_OWNERSHIP_SHARE_PCT"] = np.where(
+        within.gt(0), 100 * summary["WEIGHTED_CATEGORY_TOTAL"] / within, np.nan
+    )
+    check_shares(summary, ["REGION_CODE"], 1 + len(REGIONS4))
+    region_order = {code: index for index, code in enumerate(["ALL", *REGIONS4])}
+    summary = summary.sort_values("REGION_CODE", key=lambda codes: codes.map(region_order), kind="stable")
+    columns = ["REGION_CODE", "REGION_NAME", "OWNERSHIP_GROUP", "FLEET_POWERTRAIN_GROUP",
+               "FLEET_PLOT_GROUP", "HOUSEHOLD_N", "VALID_GROUP_N", "VALID_WEIGHT_DENOMINATOR",
+               "WEIGHTED_CATEGORY_TOTAL", "SHARE_PCT", "WITHIN_OWNERSHIP_SHARE_PCT"]
+    return summary[columns]
+
+
+def plot_regional_fleet_electrification(summary):
+    order = ["ALL", *REGIONS4]
+    matrix = summary.pivot(index="REGION_CODE", columns="FLEET_PLOT_GROUP",
+                           values="SHARE_PCT").loc[order, FLEET_ORDER]
+    positions = np.arange(len(order)) * 1.35
+    fig, ax = plt.subplots(figsize=(13, 7.3))
+    fig.subplots_adjust(left=0.30, right=0.96, top=0.85, bottom=0.24)
+    fig.suptitle("Household Car Ownership and Fleet Electrification by RegioStaR4",
+                 fontsize=16, y=0.96)
+    left = np.zeros(len(order))
+    for category in FLEET_ORDER:
+        widths = matrix[category].to_numpy()
+        color = FLEET_COLORS[category]
+        hatch = "///" if category.endswith("UNKNOWN") else None
+        ax.barh(positions, widths, left=left, height=0.55, color=color,
+                edgecolor="white", linewidth=0.5, hatch=hatch)
+        for y, start, width in zip(positions, left, widths):
+            if width >= FLEET_LABEL_THRESHOLD:
+                center = start + width / 2
+                if width < 3:
+                    ax.text(center, y + 0.42, f"{width:.1f}%", ha="center", va="center",
+                            color="#333333", fontsize=7)
+                else:
+                    ax.text(center, y, f"{width:.1f}%", ha="center", va="center",
+                            color=label_color(color), fontsize=7 if width < 4 else 8,
+                            fontweight="bold")
+        left += widths
+    no_car = matrix["NO_CAR"].to_numpy()
+    single = matrix[["SINGLE_NON_PLUGIN", "SINGLE_PLUGIN", "SINGLE_UNKNOWN"]].sum(axis=1).to_numpy()
+    multi = matrix[["MULTI_NON_PLUGIN", "MULTI_MIXED", "MULTI_PLUGIN", "MULTI_UNKNOWN"]].sum(axis=1).to_numpy()
+    for y, no_share, single_share, multi_share in zip(positions, no_car, single, multi):
+        for boundary in (no_share, no_share + single_share):
+            ax.vlines(boundary, y - 0.29, y + 0.29, color="#333333", linewidth=1.2)
+        for start, width, label in ((no_share, single_share, "Single car"),
+                                    (no_share + single_share, multi_share, "Multi-car")):
+            ax.text(start + width / 2, y - 0.40, f"{label} {width:.1f}%",
+                    ha="center", va="center", fontsize=8, color="#333333")
+    ax.set_yticks(positions, ["Germany Overall", *REGIONS4.values()])
+    ax.set_ylim(positions[-1] + 0.65, -0.75)
+    ax.set_xlim(0, 100)
+    ax.set_xlabel("Weighted share of all households (%)")
+    ax.set_axisbelow(True)
+    ax.grid(axis="x", color="#e5e5e5", linewidth=0.6)
+    for side in ("top", "right", "left"):
+        ax.spines[side].set_visible(False)
+    ax.tick_params(axis="y", length=0)
+    ax.axhline((positions[0] + positions[1]) / 2, color="#888888", linewidth=0.7)
+    legend_labels = ["No car", "Single: ICE / HEV", "Single: BEV / PHEV", "Single: unknown / incomplete",
+                     "Multi: all ICE / HEV", "Multi: mixed", "Multi: all BEV / PHEV", "Multi: unknown / incomplete"]
+    handles = [Patch(facecolor=FLEET_COLORS[category], label=label,
+                     hatch="///" if category.endswith("UNKNOWN") else None)
+               for category, label in zip(FLEET_ORDER, legend_labels)]
+    fig.legend(handles=handles, loc="lower center", bbox_to_anchor=(0.5, 0.11),
+               ncol=4, frameon=False, fontsize=8)
+    fig.text(0.5, 0.060, "Segment labels are shown for shares ≥ 2% of all households.",
+             ha="center", fontsize=8)
+    fig.text(0.5, 0.025,
+             "Source: MiD 2023; household shares weighted by H_GEW. "
+             "Powertrain composition refers to recorded household vehicles (up to three per household).",
+             ha="center", fontsize=8)
+    save_figure(fig, "07_regiostar4_fleet_electrification")
 
 
 def daytype_modal_shares(mode_trips):
@@ -557,17 +695,21 @@ def main():
     check_shares(state, ["BLAND"], 16)
     state.to_csv(OUTPUT / "state_ownership.csv", index=False)
 
-    regional_hh = households.loc[households["RegioStaR4"].isin(REGIONS)].copy()
-    regional_hh["REGION_CODE"] = regional_hh["RegioStaR4"]
-    regional_hh["REGION_NAME"] = regional_hh["REGION_CODE"].map(REGIONS)
+    regional_hh = households.loc[households["RegioStaR7"].isin(REGIONS7)].copy()
+    regional_hh["REGION_CODE"] = regional_hh["RegioStaR7"]
+    regional_hh["REGION_NAME"] = regional_hh["REGION_CODE"].map(REGIONS7)
     regional = weighted_shares(regional_hh, ["REGION_CODE", "REGION_NAME"],
                                "OWNERSHIP_GROUP", OWNERSHIP_ORDER, "H_WEIGHT", "HOUSEHOLD")
     overall_hh = households.assign(REGION_CODE="ALL", REGION_NAME="Germany Overall")
     overall = weighted_shares(overall_hh, ["REGION_CODE", "REGION_NAME"],
                               "OWNERSHIP_GROUP", OWNERSHIP_ORDER, "H_WEIGHT", "HOUSEHOLD")
     regional = pd.concat([overall, regional], ignore_index=True)
-    check_shares(regional, ["REGION_CODE"], 5)
-    regional.to_csv(OUTPUT / "regiostar4_ownership.csv", index=False)
+    check_shares(regional, ["REGION_CODE"], 1 + len(REGIONS7))
+    region_order = {code: index for index, code in enumerate(["ALL", *REGIONS7])}
+    regional = regional.sort_values("REGION_CODE", key=lambda codes: codes.map(region_order), kind="stable")
+    regional.to_csv(OUTPUT / "regiostar7_ownership.csv", index=False)
+    fleet = fleet_electrification_shares(households)
+    fleet.to_csv(OUTPUT / "regiostar4_fleet_electrification.csv", index=False)
 
     trip_weight = pd.to_numeric(trips["W_GEW"], errors="coerce")
     car_hh_trip = trips["OWNERSHIP_GROUP"].isin(["SINGLE_CAR", "MULTI_CAR"])
@@ -581,18 +723,21 @@ def main():
     check_shares(national, ["OWNERSHIP_GROUP"], 2)
     national.to_csv(OUTPUT / "national_modal_split.csv", index=False)
 
-    regional_trips = mode_trips.loc[mode_trips["RegioStaR4"].isin(REGIONS)]
-    region_modes = weighted_shares(regional_trips, ["RegioStaR4", "OWNERSHIP_GROUP"],
+    regional_trips = mode_trips.loc[mode_trips["RegioStaR7"].isin(REGIONS7)]
+    region_modes = weighted_shares(regional_trips, ["RegioStaR7", "OWNERSHIP_GROUP"],
                                    "MODE_GROUP", MODE_ORDER, "TRIP_WEIGHT", "TRIP")
-    region_modes["REGION_NAME"] = region_modes["RegioStaR4"].map(REGIONS)
-    check_shares(region_modes, ["RegioStaR4", "OWNERSHIP_GROUP"], 8)
-    region_modes.to_csv(OUTPUT / "regiostar4_modal_split.csv", index=False)
+    region_modes["REGION_NAME"] = region_modes["RegioStaR7"].map(REGIONS7)
+    check_shares(region_modes, ["RegioStaR7", "OWNERSHIP_GROUP"], 2 * len(REGIONS7))
+    mode_order = {code: index for index, code in enumerate(REGIONS7)}
+    region_modes = region_modes.sort_values("RegioStaR7", key=lambda codes: codes.map(mode_order), kind="stable")
+    region_modes.to_csv(OUTPUT / "regiostar7_modal_split.csv", index=False)
 
     daytype, excluded_daytype = daytype_modal_shares(mode_trips)
     daytype.to_csv(OUTPUT / "daytype_modal_split.csv", index=False)
 
     plot_states(state, geometries)
     plot_regional_ownership(regional)
+    plot_regional_fleet_electrification(fleet)
     plot_national_modes(national)
     plot_regional_modes(region_modes)
     plot_daytype_modes(daytype)
@@ -600,6 +745,19 @@ def main():
     for (day, ownership), count in daytype.groupby(["DAY_TYPE", "OWNERSHIP_GROUP"])["VALID_GROUP_N"].first().items():
         print(f"Day type {day}, {ownership}: {count:,} valid trips")
     print(f"Excluded for missing/invalid day type: {excluded_daytype:,} mode-eligible trips")
+    for spatial, regions in (("RegioStaR7", REGIONS7), ("RegioStaR4", REGIONS4)):
+        excluded = households.loc[~households[spatial].isin(regions)]
+        print(f"{spatial}: {len(excluded):,} eligible households outside regional bars "
+              f"({100 * excluded['H_WEIGHT'].sum() / households['H_WEIGHT'].sum():.2f}% weighted).")
+    for ownership in ("SINGLE_CAR", "MULTI_CAR"):
+        unknown = households.loc[households["OWNERSHIP_GROUP"].eq(ownership)
+                                 & households["FLEET_POWERTRAIN_GROUP"].eq("OTHER_UNKNOWN")]
+        total = households.loc[households["OWNERSHIP_GROUP"].eq(ownership)]
+        print(f"{ownership} OTHER_UNKNOWN: {len(unknown):,} households; "
+              f"{100 * unknown['H_WEIGHT'].sum() / total['H_WEIGHT'].sum():.2f}% within ownership.")
+    three_plus = households.loc[households["H_ANZAUTO"].eq("3")]
+    print(f"Three-or-more-car households: {len(three_plus):,}; "
+          f"{100 * three_plus['H_WEIGHT'].sum() / households['H_WEIGHT'].sum():.2f}% of eligible weighted households.")
 
     print(f"Households: {len(base):,} total; {base['OWNERSHIP_GROUP'].eq('').sum():,} invalid ownership; "
           f"{(base['OWNERSHIP_GROUP'].ne('') & ~valid_hh).sum():,} invalid/nonpositive H_GEW; "
