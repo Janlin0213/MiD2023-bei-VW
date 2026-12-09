@@ -218,6 +218,7 @@ def main() -> None:
 
     output_dir = OUTPUT_ROOT / "design" / ("log_time" if TIME_FORM == "LOG" else "linear_time")
     output_dir.mkdir(parents=True, exist_ok=True)
+    common.to_csv(output_dir / "common_sample.csv", index=False)
     for name, frame in designs.items():
         frame.to_csv(output_dir / f"{name}.csv", index=False)
     audit.to_csv(output_dir / "preparation_audit.csv", index=False)
@@ -229,7 +230,7 @@ def main() -> None:
     print(f"SAME_RECORDED_CAR exclusions: 0 = {same_zero:,}; missing/other = {same_other:,}")
     print(f"Generic terms: V1 {len(terms['V1'])} (228 contrasts); "
           f"V2 {len(terms['V2'])} (152 contrasts); Context terms {len(contexts)}")
-    print(f"Saved four designs, preparation audit, and term dictionary to {output_dir}")
+    print(f"Saved common sample, four designs, preparation audit, and term dictionary to {output_dir}")
 
 
 if __name__ == "__main__":

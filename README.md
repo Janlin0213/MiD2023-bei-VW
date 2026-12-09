@@ -90,7 +90,7 @@ Obtain the authorised MiD 2023 data separately and place the following original 
 | `data_raw/MiD2023_Wege.csv` | Trip |
 | `data_raw/MiD2023_Autos.csv` | Vehicle |
 
-RQ1 additionally requires `thesis_support/DE_VG5000.gpkg`, supplied locally. The required layer is `vg5000_lan`, with `SN_L`, `GF` and geometry, including one land geometry per German federal state (16 states). Its embedded metadata points to a [BKG metadata record](https://mis.bkg.bund.de/trefferanzeige?docuuid=DF23B031-A512-4E52-BD2E-AF163CD935D2), and the layer description is `2025-12-31`. The exact distribution release and acquisition source remain unresolved. It is not required for RQ2 or MNL.
+RQ1 additionally requires the locally supplied `thesis_support/DE_VG5000.gpkg`. It is the [BKG *Verwaltungsgebiete 1:5 000 000, Stand 31.12. (VG5000 31.12.)*](https://gdz.bkg.bund.de/index.php/default/digitale-geodaten/verwaltungsgebiete/verwaltungsgebiete-1-5-000-000-stand-31-12-vg5000-12-31.html) dataset, downloaded by the researcher from the official page as the UTM32s GeoPackage ZIP. Its reference date is 31 December 2025, the official update date is 13 May 2026, and the reference scale is 1:5,000,000. The local `vg5000_lan` layer has description `2025-12-31` and supplies `SN_L`, `GF` and geometry for the 16 German federal states used. The dataset is licensed under [Datenlizenz Deutschland – Namensnennung – Version 2.0 (dl-de/by-2-0)](https://www.govdata.de/dl-de/by-2-0); see the [official source-attribution information](https://sgx.geodatenzentrum.de/web_public/gdz/datenquellen/datenquellen_vg_nuts.pdf). The GeoPackage is used only for RQ1 spatial visualisation.
 
 ### Python environment
 
@@ -120,6 +120,8 @@ Run from the repository root with the selected environment active. All generated
 | [04](thesis_support/04_build_common_features.py) | Extract household, person and vehicle attributes | `household_features.csv`, `person_features.csv`, `vehicle_features.csv` |
 | [05](thesis_support/05_build_model_candidates.py) | Construct wide, unencoded choice occasions | `model_candidates.csv` |
 
+The current `household_registry.csv` has 218,101 rows and 16 columns, including `N_ICE`, `N_HEV`, `N_PHEV`, `N_BEV`, `N_OTHER_UNKNOWN_PT` and `FLEET_POWERTRAIN_GROUP`.
+
 ```bash
 python thesis_support/01_build_registries.py
 python thesis_support/02_build_tours.py
@@ -142,6 +144,8 @@ python thesis_support/07_eda_rq2.py
 
 The optional `--person-only` argument for RQ1 requires its previously generated household base, in addition to the person features, trip base and relevant raw person fields. Neither EDA script is required for MNL.
 
+RQ1 day-type modal shares use the same classification as Phase 5/MNL: weekday when `arbwo=1` and `feiertag=0`; weekend/holiday when `arbwo=2` or `feiertag=1`; otherwise unknown. A weekend or holiday can be classified even if the other source variable is invalid or missing.
+
 ### 3. MNL modelling
 
 After preparation 01–05, run:
@@ -156,7 +160,7 @@ python thesis_support/mnl/04_estimate_mnl.py
 | Step | Purpose | Main outputs (under `thesis_support/output/mnl/`) |
 | --- | --- | --- |
 | [01](thesis_support/mnl/01_build_encoded_master.py) | Encode the candidate master without dropping occasions | `encoded_master.csv` |
-| [02](thesis_support/mnl/02_prepare_mnl_design.py) | Define common complete-case samples and utility-difference designs | `design/log_time/`: four designs, preparation audit, term dictionary |
+| [02](thesis_support/mnl/02_prepare_mnl_design.py) | Define common complete-case samples and utility-difference designs | `design/log_time/`: `common_sample.csv`, four designs, preparation audit, term dictionary |
 | [03](thesis_support/mnl/03_diagnose_mnl_design.py) | Review term support, rank and VIF | `diagnostics/log_time/`: support, VIF and summary |
 | [04](thesis_support/mnl/04_estimate_mnl.py) | Estimate weighted models and household-clustered uncertainty | `estimation/log_time/`: coefficients, model summary, sample IDs, covariance matrices |
 
@@ -165,7 +169,7 @@ python thesis_support/mnl/04_estimate_mnl.py
 | V1 | Powertrain, segment, vehicle age | 114 | Weekday; weekend/holiday |
 | V2 | Powertrain, status | 76 | Weekday; weekend/holiday |
 
-Both specifications use 18 context terms interacting with vehicle attributes, the same prepared complete-case occasions within each day type, and two or three recorded alternatives. The estimation pool is restricted to mapping Cells 1–2 and tours with `SAME_RECORDED_CAR=1`. HEV is grouped with ICE for modelling.
+Both specifications use 18 context terms interacting with vehicle attributes, the same prepared complete-case occasions within each day type, and two or three recorded alternatives. The common V1/V2 pool is saved before the day split as `design/log_time/common_sample.csv` (22,350 rows × 98 encoded-master columns); the corresponding LINEAR preparation uses `design/linear_time/`. The estimation pool is restricted to mapping Cells 1–2 and tours with `SAME_RECORDED_CAR=1`. `CELL_ID` describes household-day driver–vehicle links; `SAME_RECORDED_CAR=1` identifies exactly one recorded household car definitely driven within the tour and does not prove full physical vehicle continuity. HEV is grouped with ICE for modelling.
 
 **Time configuration:** keep `TIME_FORM = "LOG"` in `02_prepare_mnl_design.py` for the complete workflow. The preparation script can also generate LINEAR designs, but diagnostics, estimation and post-estimation currently read LOG outputs only. LINEAR is not an implemented end-to-end configuration.
 

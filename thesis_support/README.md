@@ -18,6 +18,8 @@ The script writes `thesis_support/output/household_registry.csv` and `thesis_sup
 
 ### Fleet powertrain classification
 
+The current `household_registry.csv` has 218,101 rows and 16 columns.
+
 Six descriptive registry fields follow the original ten: `N_ICE`, `N_HEV`, `N_PHEV`, `N_BEV`, `N_OTHER_UNKNOWN_PT`, and `FLEET_POWERTRAIN_GROUP`. Original `A_ANTRIEB` codes 1/2/6 map to ICE, 3 to HEV, 4 to PHEV, 5 to BEV, and 7 to OTHER. Codes 94/99, blanks, and unexpected codes are unknown. Each valid `(H_ID,A_ID)` slot is counted once; conflicting powertrain codes in duplicate records make that slot unknown. The five counts sum to `N_RECORDED_CARS`. Non-plug-in means ICE or HEV; plug-in means BEV or PHEV. The group is `NO_CAR` for reported zero-car households; for car owners it is `NON_PLUGIN_ONLY`, `MIXED`, or `PLUGIN_ONLY` only when the recorded fleet is `MATCHED`, nonempty, and has no other/unknown powertrain. All other car-owning or invalid-ownership cases are `OTHER_UNKNOWN`. For `H_ANZAUTO=3`, the group describes all **recorded** vehicles; additional unrecorded owned vehicles may exist. These fields do not affect modelling eligibility.
 
 ### Trip base and identifiers
@@ -88,13 +90,13 @@ Run `python thesis_support/01_build_registries.py` and `python thesis_support/04
 
 ### Spatial analysis and fleet electrification
 
-RQ1 uses the locally supplied `thesis_support/DE_VG5000.gpkg` layer `vg5000_lan`, with `SN_L`, `GF` and geometry fields and one land geometry for each of the 16 states. The file is not tracked. Embedded GeoPackage metadata links to a [BKG metadata record](https://mis.bkg.bund.de/trefferanzeige?docuuid=DF23B031-A512-4E52-BD2E-AF163CD935D2), and `gpkg_contents.description` for this layer is `2025-12-31`. The exact distribution release and acquisition source remain unresolved.
+RQ1 uses the locally supplied `thesis_support/DE_VG5000.gpkg` from the Bundesamt für Kartographie und Geodäsie (BKG; German Federal Agency for Cartography and Geodesy). The researcher downloaded [*Verwaltungsgebiete 1:5 000 000, Stand 31.12. (VG5000 31.12.)*](https://gdz.bkg.bund.de/index.php/default/digitale-geodaten/verwaltungsgebiete/verwaltungsgebiete-1-5-000-000-stand-31-12-vg5000-12-31.html) from the official product page as the UTM32s GeoPackage ZIP. Its reference date is 31 December 2025, its official update date is 13 May 2026, and its reference scale is 1:5,000,000. The local `vg5000_lan` layer has `gpkg_contents.description` `2025-12-31`, with `SN_L`, `GF` and geometry fields; RQ1 uses one land geometry for each of the 16 German federal states. The file is not tracked and is used only for RQ1 spatial visualisation. The licence is [Datenlizenz Deutschland – Namensnennung – Version 2.0 (dl-de/by-2-0)](https://www.govdata.de/dl-de/by-2-0); see the [official source-attribution information](https://sgx.geodatenzentrum.de/web_public/gdz/datenquellen/datenquellen_vg_nuts.pdf).
 
 The regional ownership and modal split analyses use the household's **RegioStaR7** classification (codes 71–77): `thesis_support/output/rq1/regiostar7_ownership.csv` with Figure `02_regiostar7_ownership`, and `thesis_support/output/rq1/regiostar7_modal_split.csv` with Figure `04_regiostar7_modal_split`. The **RegioStaR4** household analysis writes `thesis_support/output/rq1/regiostar4_fleet_electrification.csv` and Figure `07_regiostar4_fleet_electrification`. Its eight segments subdivide the original no-car, single-car, and multi-car shares by recorded fleet powertrain; incomplete/unknown cases remain in the denominator. The CSV gives both all-household and within-ownership percentages. The analysis describes current recorded fleet configurations, not future EV purchase intentions, replacement probabilities, or market demand.
 
 ### Day-type modal split
 
-The day-type extension uses raw `arbwo` and `feiertag`: `WEEKDAY` is `arbwo=1` with `feiertag=0`; `WEEKEND_HOLIDAY` is `arbwo=2` or `feiertag=1`. Both codes must be valid; otherwise day type is `UNKNOWN` and omitted from day-type shares. `thesis_support/output/rq1/daytype_modal_split.csv` and `thesis_support/output/rq1/figures/05_daytype_modal_split.png`/`.svg` compare the four grouped modes by day type and household car ownership.
+The day-type extension uses raw `arbwo` and `feiertag`, matching Phase 5/MNL: `WEEKDAY` is `arbwo=1` with `feiertag=0`; `WEEKEND_HOLIDAY` is `arbwo=2` or `feiertag=1`, even when the other source code is invalid or missing. All other combinations are `UNKNOWN` and omitted from day-type shares. `thesis_support/output/rq1/daytype_modal_split.csv` and `thesis_support/output/rq1/figures/05_daytype_modal_split.png`/`.svg` compare the four grouped modes by day type and household car ownership.
 
 ### Person-level mobility
 
@@ -120,6 +122,8 @@ After preparation scripts 01–03, run `python thesis_support/07_eda_rq2.py` fro
 6. Split the common pool into weekday and weekend/holiday samples.
 
 The designs use differences relative to alternative 1 (`D21` and `D31`), with zero `D31` contrasts for an unavailable third alternative. V1 has 114 generic terms and V2 has 76; both have 18 context terms. The default `TIME_FORM = "LOG"` writes to `thesis_support/output/mnl/design/log_time/`. The optional LINEAR preparation writes to `thesis_support/output/mnl/design/linear_time/`, but diagnostics, estimation and post-estimation are configured for LOG only. Keep LOG for the full workflow. A term dictionary and preparation audit are saved alongside the four designs.
+
+The existing common V1/V2 pool is saved before the day split as `common_sample.csv` in the corresponding design directory, preserving all 98 encoded-master columns and row order (22,350 occasions in the accepted LOG configuration). `CELL_ID` records household-day driver–vehicle patterns; `SAME_RECORDED_CAR` records whether exactly one (1), at least two (0), or no (missing) distinct recorded household cars were definitely identified as driven within a tour. Its value 1 remains the sample restriction and does not prove full physical vehicle continuity.
 
 ### Diagnostics and estimation
 

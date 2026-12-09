@@ -407,12 +407,9 @@ def plot_regional_fleet_electrification(summary):
 
 
 def daytype_modal_shares(mode_trips):
-    valid_codes = mode_trips["arbwo"].isin(["1", "2"]) & mode_trips["feiertag"].isin(["0", "1"])
     day_type = pd.Series("UNKNOWN", index=mode_trips.index)
-    day_type.loc[valid_codes & mode_trips["arbwo"].eq("1")
-                 & mode_trips["feiertag"].eq("0")] = "WEEKDAY"
-    day_type.loc[valid_codes & (mode_trips["arbwo"].eq("2")
-                                 | mode_trips["feiertag"].eq("1"))] = "WEEKEND_HOLIDAY"
+    day_type.loc[mode_trips["arbwo"].eq("1") & mode_trips["feiertag"].eq("0")] = "WEEKDAY"
+    day_type.loc[mode_trips["arbwo"].eq("2") | mode_trips["feiertag"].eq("1")] = "WEEKEND_HOLIDAY"
     typed = mode_trips.assign(DAY_TYPE=day_type)
     excluded = int(typed["DAY_TYPE"].eq("UNKNOWN").sum())
     summary = weighted_shares(typed.loc[typed["DAY_TYPE"].ne("UNKNOWN")],
